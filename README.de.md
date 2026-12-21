@@ -2,7 +2,7 @@
 
 Eine Full-Stack-Plattform für Serviceanfragen, Reparaturaufträge, Ersatzteilreservierungen, 1C-Enterprise-Integration, Audit und operative Analytik.
 
-**Status:** v1.0.0 (Portfolio-Release, 2026-12-18; erneut geprüft 2026-12-21). Die Prüfung ist dokumentiert in `docs/release-v1.0.0-evidence-2026-12-18.md`.
+**Status:** v1.0.0 (Portfolio-Release, 2026-12-18; erneut geprüft 2026-12-21). Die Prüfung ist dokumentiert in `docs/release-v1.0.0-evidence-2026-12-18.md`. Umsetzungsstand und Grenzen: [ROADMAP.md](ROADMAP.md).
 
 ## Technologie-Stack
 

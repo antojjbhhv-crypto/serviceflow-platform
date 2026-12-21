@@ -2,7 +2,7 @@
 
 A full-stack service-center platform: customers, equipment, service requests, repair work orders, estimates, spare-part reservations through a 1C-compatible API, audit history and operational analytics.
 
-> Status: **v1.0.0** (Portfolio-Release, 2026-12-18; re-verified 2026-12-21). German edition: [README.de.md](README.de.md). Verification: `docs/release-v1.0.0-evidence-2026-12-18.md`.
+> Status: **v1.0.0** (Portfolio-Release, 2026-12-18; re-verified 2026-12-21). German edition: [README.de.md](README.de.md). Verification: `docs/release-v1.0.0-evidence-2026-12-18.md`. Implementation status and scope: [ROADMAP.md](ROADMAP.md).
 
 ## Stack
 

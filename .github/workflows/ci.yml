@@ -86,7 +86,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       POSTGRES_PASSWORD: serviceflow-ci-postgres
-      ADMIN_PASSWORD: serviceflow-ci-admin
+      ADMIN_PASSWORD: Serviceflow-Ci-Admin1
       ANALYTICS_API_KEY: serviceflow-ci-analytics
       RABBITMQ_USER: serviceflow
       RABBITMQ_PASSWORD: serviceflow-ci-rabbitmq
@@ -136,4 +136,4 @@ jobs:
         env:
           SERVICEFLOW_URL: http://127.0.0.1:8088
           SERVICEFLOW_ADMIN: admin
-          SERVICEFLOW_PASSWORD: serviceflow-ci-admin
+          SERVICEFLOW_PASSWORD: Serviceflow-Ci-Admin1

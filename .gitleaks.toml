@@ -1,0 +1,13 @@
+title = "ServiceFlow gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Empty placeholders in .env.example and synthetic keys in idempotency tests"
+paths = [
+  '''^\.env\.example$''',
+  '''^tests/ServiceFlow\.IntegrationTests/Idempotency/G5HttpRequestValidationTests\.cs$''',
+  '''^tests/ServiceFlow\.IntegrationTests/Idempotency/G5HttpReplayTests\.cs$''',
+  '''^tests/ServiceFlow\.IntegrationTests/Idempotency/G5AccessSerializationTests\.cs$''',
+]
