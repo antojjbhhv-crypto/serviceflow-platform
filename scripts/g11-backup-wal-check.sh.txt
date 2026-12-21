@@ -1,0 +1,94 @@
+#!/bin/sh
+set -eu
+
+MARKER="$1"
+SUFFIX=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
+PROBE_TABLE="g11_probe_${SUFFIX}"
+RESTORE_DB="g11_restore_${SUFFIX}"
+WORK=$(mktemp -d /tmp/g11-check.XXXXXX)
+TABLE_CREATED=0
+DB_CREATED=0
+export PGHOST=127.0.0.1
+export PGPORT=5432
+export PGUSER=serviceflow
+export PGDATABASE=serviceflow
+
+cleanup() {
+    if [ "$TABLE_CREATED" = "1" ]; then
+        psql -qAt -c "SET client_min_messages TO warning; DROP TABLE IF EXISTS ${PROBE_TABLE}" >/dev/null 2>&1 || true
+    fi
+    if [ "$DB_CREATED" = "1" ]; then
+        dropdb --if-exists "$RESTORE_DB" >/dev/null 2>&1 || true
+    fi
+    rm -rf "$WORK" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+if [ "$(psql -qAt -c "SELECT count(*) FROM pg_extension WHERE extname = 'pg_walinspect'")" != "1" ]; then
+    echo "pg_walinspect extension is required as a prerequisite (run CREATE EXTENSION pg_walinspect once)" >&2
+    exit 3
+fi
+walinspect_prerequisite="present"
+
+TABLE_CREATED=1
+psql -v ON_ERROR_STOP=1 -qAt <<SQL
+SET client_min_messages TO warning;
+CREATE TABLE ${PROBE_TABLE} (id int primary key, payload text not null);
+INSERT INTO ${PROBE_TABLE} (id, payload) VALUES (1, '$MARKER');
+SQL
+
+lsn_before=$(psql -qAt -c "SELECT pg_current_wal_lsn()")
+wal_before=$(psql -qAt -c "SELECT count(*) FROM pg_ls_waldir()")
+seg_before=$(psql -qAt -c "SELECT pg_walfile_name('$lsn_before')")
+version=$(psql -qAt -c "SELECT version()")
+
+pg_dump -Fc -f "$WORK/before-delete.dump"
+pg_basebackup -D "$WORK/base" -Ft -z -X stream -c fast -l g11-check
+
+sum_dump_before=$(sha256sum "$WORK/before-delete.dump" | awk '{print $1}')
+size_dump=$(stat -c%s "$WORK/before-delete.dump")
+base_files=$(cd "$WORK/base" && find . -type f | LC_ALL=C sort | sed 's|^\./||' | paste -sd ',' -)
+base_list_before=$(cd "$WORK/base" && find . -type f | LC_ALL=C sort | while read -r f; do rel=${f#./}; printf '%s:%s;' "$rel" "$(sha256sum "$f" | awk '{print $1}')"; done | sed 's/;$//')
+base_size_before=$(cd "$WORK/base" && find . -type f -exec stat -c%s {} + | awk '{s+=$1} END {print s}')
+
+lsn_pre_delete=$(psql -qAt -c "SELECT pg_current_wal_lsn()")
+psql -v ON_ERROR_STOP=1 -qAt -c "DELETE FROM ${PROBE_TABLE} WHERE id = 1"
+remaining=$(psql -qAt -c "SELECT count(*) FROM ${PROBE_TABLE}")
+
+lsn_after=$(psql -qAt -c "SELECT pg_current_wal_lsn()")
+wal_after=$(psql -qAt -c "SELECT count(*) FROM pg_ls_waldir()")
+seg_after=$(psql -qAt -c "SELECT pg_walfile_name('$lsn_after')")
+
+sum_dump_after=$(sha256sum "$WORK/before-delete.dump" | awk '{print $1}')
+base_list_after=$(cd "$WORK/base" && find . -type f | LC_ALL=C sort | while read -r f; do rel=${f#./}; printf '%s:%s;' "$rel" "$(sha256sum "$f" | awk '{print $1}')"; done | sed 's/;$//')
+base_size_after=$(cd "$WORK/base" && find . -type f -exec stat -c%s {} + | awk '{s+=$1} END {print s}')
+
+wal_records_interval=$(psql -qAt -c "SELECT count(*) FROM pg_get_wal_records_info('$lsn_pre_delete'::pg_lsn, '$lsn_after'::pg_lsn)" 2>/dev/null || echo "n/a")
+
+createdb "$RESTORE_DB"
+DB_CREATED=1
+pg_restore -d "$RESTORE_DB" "$WORK/before-delete.dump"
+restored=$(psql -d "$RESTORE_DB" -qAt -c "SELECT count(*) FROM ${PROBE_TABLE} WHERE id = 1 AND payload = '$MARKER'")
+dropdb "$RESTORE_DB"
+DB_CREATED=0
+
+echo "POSTGRES_VERSION=$version"
+echo "LSN_BEFORE=$lsn_before"
+echo "LSN_PRE_DELETE=$lsn_pre_delete"
+echo "LSN_AFTER=$lsn_after"
+echo "WAL_SEGMENT_BEFORE=$seg_before"
+echo "WAL_SEGMENT_AFTER=$seg_after"
+echo "WAL_FILES_BEFORE=$wal_before"
+echo "WAL_FILES_AFTER=$wal_after"
+echo "WALINSPECT_PREREQUISITE=$walinspect_prerequisite"
+echo "PRIMARY_ROWS_AFTER_DELETE=$remaining"
+echo "BACKUP_DUMP_SIZE=$size_dump"
+echo "BACKUP_DUMP_SHA256_BEFORE=$sum_dump_before"
+echo "BACKUP_DUMP_SHA256_AFTER=$sum_dump_after"
+echo "BACKUP_BASE_FILES=$base_files"
+echo "BACKUP_BASE_SIZE_BEFORE=$base_size_before"
+echo "BACKUP_BASE_SIZE_AFTER=$base_size_after"
+echo "BACKUP_BASE_LIST_BEFORE=$base_list_before"
+echo "BACKUP_BASE_LIST_AFTER=$base_list_after"
+echo "RESTORED_ROWS_FROM_BACKUP=$restored"
+echo "WAL_RECORDS_IN_DELETE_INTERVAL=$wal_records_interval"

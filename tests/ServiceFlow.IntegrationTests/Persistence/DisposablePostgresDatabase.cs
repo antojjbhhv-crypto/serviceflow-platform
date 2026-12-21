@@ -49,6 +49,7 @@ internal sealed class DisposablePostgresDatabase : IAsyncDisposable
         var options = new DbContextOptionsBuilder<ServiceFlowDbContext>()
             .UseNpgsql(ConnectionString, builder =>
                 builder.MigrationsAssembly(typeof(ServiceFlowDbContext).Assembly.FullName))
+            .UseApplicationServiceProvider(IdentityModelServiceProvider.Instance)
             .Options;
 
         return new ServiceFlowDbContext(options);

@@ -1,6 +1,6 @@
 # ServiceFlow — доменная модель (M2)
 
-- **Статус:** Approved, M2 Domain Model (rev 1.4); итерации 1–4 согласованы; итоговая проверка выполнена
+- **Статус:** Approved, M2 Domain Model (rev 1.4); итерации 1–4 согласованы; итоговая проверка выполнена. Дополнения без переписывания baseline: G16 WorkLog (rev 5.2.2, §4.4.1 ER), G15 RepairTask (rev 5.2.3, §4.4.2 ER; решение владельца 2026-12-17, `docs/m3/decisions/g15-repairtask-s53-er-addendum-rev1.md`) — команды и статусы RepairTask реализованы в r78; G9 правила смет (rev 5.2.4, §4.4.3 ER; решение владельца 2026-12-17, `docs/m3/decisions/g9-estimate-rules-decision-rev1.md`) — реализованы в r79
 - **Дата:** 2026-12-10
 - **Этап:** M2 — проектирование доменной модели
 - **Основание:** ADR-0001 rev 5.1; ER-диаграмма rev 5.1; Milestone 0 Issues rev 5.1; Milestone 1 Solution Structure rev 1.1
@@ -483,7 +483,9 @@ flowchart LR
 | EST-06 | `APPROVED` неизменяема: состав, цены и итоги не редактируются | Domain | Baseline |
 | EST-07 | Для `APPROVED` обязательны `approved_by`, `approved_at`; для `REJECTED` — `rejection_reason` (доменные правила) | Domain + App | Baseline; DB CHECK — предложение |
 | EST-08 | `labor_total` — сумма округлённых `line_total` по работам; `parts_total` — по деталям; `extra_total` — по дополнительным расходам; `total` — сумма всех округлённых `line_total` (эквивалентно сумме трёх промежуточных итогов, если каждый посчитан так) | Domain | Baseline (ADR §2.3) |
-| EST-09 | `currency` — `CHAR(3)`, валидный ISO-4217 | DB | Baseline |
+| EST-09 | `currency` — `CHAR(3)`, валидный ISO-4217 | DB | Baseline. **G9 rev 1:** `currency IN ('RUB','USD','EUR','CNY','KZT','BYN','UAH','TRY','GBP')`, default `EUR`, фиксируется на версии |
+| EST-12 | **G9 rev 1:** `tax_rate` 0..100 (default 0); `tax_amount = round(total * tax_rate / 100, 2)` (half-up); `total_with_tax = total + tax_amount`; налог на уровне версии | Domain + DB | Принято 2026-12-17 (`g9-estimate-rules-decision-rev1.md`) |
+| EST-13 | **G9 rev 1:** `valid_until` — необязательная UTC-дата: при установке не в прошлом и не более 365 дней вперёд; `Approve`/`Reject` версии в `PendingApproval` при `valid_until < today` → `ESTIMATE_EXPIRED` | Domain + App | Принято 2026-12-17 |
 | EST-10 | `total`, `labor_total`, `parts_total`, `extra_total` неотрицательны | DB | Baseline |
 | EST-11 | После `APPROVED` новые версии сметы не создаются | Domain | Baseline |
 
@@ -676,7 +678,7 @@ flowchart LR
 | `MarkWorkOrderWaitingForAdditionalParts` | `IN_PROGRESS` → `WAITING_PARTS` | System | Parts создал запрос резервирования (`RequestPartReservation`); `actual_start` сохраняется | `AdditionalPartsRequested` |
 | `FinishRepair` | `IN_PROGRESS` → `QUALITY_CHECK` | Technician | Работы завершены; `result_summary` заполнен | `RepairFinished` |
 | `PassQualityCheck` | `QUALITY_CHECK` → `COMPLETED` | Manager | Проверка пройдена; `result_summary` заполнен | `QualityCheckPassed` |
-| `FailQualityCheck` | `QUALITY_CHECK` → `REWORK` | Manager | `rework_reason` | `QualityCheckFailed` |
+| `FailQualityCheck` | `QUALITY_CHECK` → `REWORK` | Manager (в r81: Administrator/Dispatcher — решение владельца 2026-12-17) | `rework_reason` (обязательна, 1..1000) | `QualityCheckFailed` |
 | `StartRework` | `REWORK` → `IN_PROGRESS` | System | Причина rework зафиксирована | `ReworkStarted` |
 | `DeliverWorkOrder` | `COMPLETED` → `DELIVERED` | Dispatcher / Warehouse | Гарантия зафиксирована; `warranty_until` | `WorkOrderDelivered` |
 | `CancelActiveWorkOrder` | любой активный → `CANCELLED` | Dispatcher до начала; Manager после начала; System — системная отмена | `cancel_initiator`, `cancel_reason_code`, `cancel_reason`; `cancelled_at` — время команды; после начала — Manager; `SYSTEM` после начала — только с подтверждением Manager; `COMPLETED` — только Manager | `WorkOrderCancelled` |
@@ -711,6 +713,8 @@ flowchart LR
 | `UpdateRepairTask` | Работа существует; заказ не терминален | Обновлена; `RepairTaskUpdated` | `IMMUTABLE`, `NOT_FOUND` |
 
 Пересечения интервалов `WorkLog` не проверяются этой итерацией: D-08 остаётся открытым. Правила `RepairTask.status` не фиксируются: ER не задаёт перечень значений; это открытый вопрос.
+
+**Дополнение G15 rev 11 (2026-12-12, Accepted; ER §4.4.2 rev 5.2.3; S5.3 r78).** `RepairTask.status` — `PLANNED`, `IN_PROGRESS`, `COMPLETED`, `CANCELLED` (верхний регистр); `COMPLETED`/`CANCELLED` терминальны; `PLANNED → COMPLETED` запрещён. Команды: `AddRepairTask` (`— → PLANNED`; назначенный Technician, Dispatcher, Administrator; `WorkOrder` не в `QUALITY_CHECK`/`COMPLETED`/`DELIVERED`/`CANCELLED`/`REJECTED`), `UpdateRepairTask` (только `PLANNED`, только `description`/`planned_hours`), `StartRepairTask` (`PLANNED → IN_PROGRESS`) и `CompleteRepairTask` (`IN_PROGRESS → COMPLETED`) — только назначенный Technician при `WorkOrder.IN_PROGRESS` (в `REWORK` — после `StartRework`), `CancelRepairTask` (`PLANNED`/`IN_PROGRESS → CANCELLED`; Dispatcher, Manager, Administrator; причина 1..1000). `WorkOrder` не переходит в `QUALITY_CHECK`/`COMPLETED`/`DELIVERED` с открытыми задачами; при `CANCELLED`/`REJECTED` заказа открытые задачи отменяются системной командой `WORK_ORDER_CANCELLED`/`WORK_ORDER_REJECTED` в той же транзакции. Идемпотентность `AddRepairTask` — заголовок `RepairTask-Key` (`client_key` + `request_fingerprint`, UNIQUE `(work_order_id, client_key)`). Полное описание — G15 rev 11 §5.4 и ER §4.4.2.
 
 ### 11.7. Scheduling и Parts — границы команд
 

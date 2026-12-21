@@ -2,6 +2,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
 using ServiceFlow.Api.Errors;
+using ServiceFlow.Infrastructure.Identity;
+using ServiceFlow.Infrastructure.Persistence;
 
 namespace ServiceFlow.Api.Authentication;
 
@@ -9,11 +11,6 @@ public static class AuthenticationRegistration
 {
     public static IServiceCollection AddServiceFlowAuthentication(this IServiceCollection services)
     {
-        services.AddSingleton<InMemoryUserStore>();
-        services.AddSingleton<IUserStore<ServiceFlowUser>>(provider => provider.GetRequiredService<InMemoryUserStore>());
-        services.AddSingleton<IUserPasswordStore<ServiceFlowUser>>(provider => provider.GetRequiredService<InMemoryUserStore>());
-        services.AddSingleton<IUserSecurityStampStore<ServiceFlowUser>>(provider => provider.GetRequiredService<InMemoryUserStore>());
-
         services.AddIdentityCore<ServiceFlowUser>(options =>
             {
                 options.Password.RequiredLength = 12;
@@ -21,12 +18,16 @@ public static class AuthenticationRegistration
                 options.Password.RequireLowercase = true;
                 options.Password.RequireUppercase = true;
                 options.Password.RequireNonAlphanumeric = true;
-                options.User.RequireUniqueEmail = false;
+                options.User.RequireUniqueEmail = true;
+                options.Lockout.AllowedForNewUsers = true;
+                options.Stores.SchemaVersion = IdentitySchemaVersions.Version2;
             })
+            .AddRoles<ServiceFlowRole>()
+            .AddEntityFrameworkStores<ServiceFlowDbContext>()
             .AddSignInManager()
             .AddDefaultTokenProviders();
 
-        services.AddScoped<IUserClaimsPrincipalFactory<ServiceFlowUser>, ServiceFlowClaimsPrincipalFactory>();
+        services.AddScoped<SignInManager<ServiceFlowUser>, ServiceFlowSignInManager>();
 
         services.AddAuthentication(IdentityConstants.ApplicationScheme)
             .AddCookie(IdentityConstants.ApplicationScheme, options =>

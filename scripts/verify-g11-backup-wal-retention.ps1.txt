@@ -1,0 +1,174 @@
+﻿param(
+    [string]$Container = 'serviceflow-platform-postgres-1',
+    [string]$OutputPath = ''
+)
+
+# Файл поставляется с расширением .txt, чтобы проходить почтовые фильтры вложений; перед запуском скопируйте его в .ps1.
+$ErrorActionPreference = 'Stop'
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$containerScript = Join-Path $scriptDir 'g11-backup-wal-check.sh'
+if (-not (Test-Path -LiteralPath $containerScript)) {
+    $containerScript = Join-Path $scriptDir 'g11-backup-wal-check.sh.txt'
+}
+$marker = 'g11-delete-marker-' + [Guid]::NewGuid().ToString('N')
+$payload = [IO.File]::ReadAllText($containerScript, [Text.Encoding]::UTF8).Replace("`r`n", "`n")
+$containerPath = '/tmp/g11-check-run-' + ([Guid]::NewGuid().ToString('N').Substring(0, 12)) + '.sh'
+
+$tempFile = [IO.Path]::GetTempFileName()
+try {
+    [IO.File]::WriteAllText($tempFile, $payload, (New-Object Text.UTF8Encoding($false)))
+
+    & docker cp $tempFile "${Container}:${containerPath}" | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "docker cp failed with exit code $LASTEXITCODE"
+    }
+
+    $ErrorActionPreference = 'Continue'
+    $raw = & docker exec $Container sh $containerPath $marker 2>&1 | ForEach-Object { "$_" }
+    $exitCode = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($exitCode -ne 0) {
+        throw "docker exec failed with exit code ${exitCode}: $($raw -join ' ')"
+    }
+}
+finally {
+    & docker exec $Container rm -f $containerPath 2>$null | Out-Null
+    Remove-Item -LiteralPath $tempFile -Force -ErrorAction SilentlyContinue
+}
+
+$values = @{}
+foreach ($line in $raw) {
+    if ($line -match '^([A-Z0-9_]+)=(.*)$') {
+        $values[$Matches[1]] = $Matches[2]
+    }
+}
+
+function ConvertTo-Lsn([string]$value) {
+    if ($value -notmatch '^([0-9A-Fa-f]+)/([0-9A-Fa-f]+)$') {
+        return $null
+    }
+
+    $hi = [Convert]::ToUInt64($Matches[1], 16)
+    $lo = [Convert]::ToUInt64($Matches[2], 16)
+    return ($hi * [uint64]4294967296 + $lo)
+}
+
+function ConvertTo-IntValue([string]$value) {
+    $parsed = 0
+    if ([int]::TryParse($value, [ref]$parsed)) {
+        return $parsed
+    }
+
+    return $null
+}
+function ConvertTo-LongValue([string]$value) {
+    $parsed = [long]0
+    if ([long]::TryParse($value, [ref]$parsed)) {
+        return $parsed
+    }
+
+    return $null
+}
+
+
+$lsnBefore = ConvertTo-Lsn $values['LSN_BEFORE']
+$lsnPreDelete = ConvertTo-Lsn $values['LSN_PRE_DELETE']
+$lsnAfter = ConvertTo-Lsn $values['LSN_AFTER']
+$walFilesBefore = ConvertTo-IntValue $values['WAL_FILES_BEFORE']
+$walFilesAfter = ConvertTo-IntValue $values['WAL_FILES_AFTER']
+$walRecordsInInterval = ConvertTo-IntValue $values['WAL_RECORDS_IN_DELETE_INTERVAL']
+$primaryRowsAfterDelete = ConvertTo-IntValue $values['PRIMARY_ROWS_AFTER_DELETE']
+$restoredRows = ConvertTo-IntValue $values['RESTORED_ROWS_FROM_BACKUP']
+$baseSizeBefore = ConvertTo-LongValue $values['BACKUP_BASE_SIZE_BEFORE']
+$baseSizeAfter = ConvertTo-LongValue $values['BACKUP_BASE_SIZE_AFTER']
+
+$lsnAdvancedAfterDelete = ($null -ne $lsnPreDelete) -and ($null -ne $lsnAfter) -and ($lsnAfter -gt $lsnPreDelete)
+$lsnBeforeNotAfterSnapshot = ($null -ne $lsnBefore) -and ($null -ne $lsnPreDelete) -and ($lsnPreDelete -ge $lsnBefore)
+$walRecordsPositive = ($null -ne $walRecordsInInterval) -and ($walRecordsInInterval -gt 0)
+$walFilesKept = ($null -ne $walFilesBefore) -and ($null -ne $walFilesAfter) -and
+    ($walFilesBefore -gt 0) -and ($walFilesAfter -gt 0) -and ($walFilesAfter -ge $walFilesBefore)
+$primaryDeleted = ($null -ne $primaryRowsAfterDelete) -and ($primaryRowsAfterDelete -eq 0)
+$restoredPresent = ($null -ne $restoredRows) -and ($restoredRows -eq 1)
+
+$dumpHashBefore = $values['BACKUP_DUMP_SHA256_BEFORE']
+$dumpHashAfter = $values['BACKUP_DUMP_SHA256_AFTER']
+$dumpUnchanged = (-not [string]::IsNullOrWhiteSpace($dumpHashBefore)) -and ($dumpHashBefore -eq $dumpHashAfter)
+
+$baseFiles = $values['BACKUP_BASE_FILES']
+$baseListBefore = $values['BACKUP_BASE_LIST_BEFORE']
+$baseListAfter = $values['BACKUP_BASE_LIST_AFTER']
+$baseFilesComplete = (-not [string]::IsNullOrWhiteSpace($baseFiles)) -and
+    ($baseFiles -match '(^|,)base\.tar\.gz(,|$)') -and
+    ($baseFiles -match '(^|,)pg_wal\.tar\.gz(,|$)') -and
+    ($baseFiles -match '(^|,)backup_manifest(,|$)')
+$baseUnchanged = $baseFilesComplete -and
+    (-not [string]::IsNullOrWhiteSpace($baseListBefore)) -and
+    ($baseListBefore -eq $baseListAfter) -and
+    ($baseListBefore -match 'base\.tar\.gz:') -and
+    ($baseListBefore -match 'pg_wal\.tar\.gz:') -and
+    ($baseListBefore -match 'backup_manifest:') -and
+    ($null -ne $baseSizeBefore) -and ($null -ne $baseSizeAfter) -and
+    ($baseSizeBefore -gt 0) -and ($baseSizeBefore -eq $baseSizeAfter)
+
+$walinspectPrerequisite = $values['WALINSPECT_PREREQUISITE']
+$walinspectReady = $walinspectPrerequisite -eq 'present'
+
+$pass = $lsnAdvancedAfterDelete -and $lsnBeforeNotAfterSnapshot -and $walRecordsPositive -and
+    $walFilesKept -and $primaryDeleted -and $restoredPresent -and $dumpUnchanged -and $baseUnchanged -and $walinspectReady
+$result = if ($pass) { 'PASS' } else { 'FAIL' }
+
+$lines = New-Object System.Collections.Generic.List[string]
+$lines.Add('# G11 — операционная проверка: удаление из основной таблицы не очищает резервные копии и WAL')
+$lines.Add('')
+$lines.Add("- Дата проверки (UTC): $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
+$lines.Add("- Контейнер PostgreSQL: ``$Container``")
+$lines.Add("- PostgreSQL: ``$($values['POSTGRES_VERSION'])``")
+$lines.Add('- Сценарий приёмки G5: 63.')
+$lines.Add('- Политика: ``docs/m3/g11-backup-wal-retention-policy.md``.')
+$lines.Add('- Скрипт: ``scripts/verify-g11-backup-wal-retention.ps1.txt`` (контейнерная часть: ``scripts/g11-backup-wal-check.sh.txt``; расширение ``.txt`` используется для прохождения почтовых фильтров, перед запуском файлы копируются в ``.ps1``/``.sh``).')
+$lines.Add('')
+$lines.Add('Проверка выполнена на временной таблице с уникальным именем ``g11_probe_<suffix>`` в базе ``serviceflow``: маркер вставляется, снимаются логическая копия ``pg_dump -Fc`` и физическая копия ``pg_basebackup -Ft -z -X stream``, затем строка удаляется из основной таблицы и проверяются WAL, файлы копий и восстановление копии во временную базу с уникальным именем ``g11_restore_<suffix>``. Очистка (DROP временной таблицы, DROP временной базы, удаление каталога копий) выполняется по trap EXIT с флагами владения и не зависит от фиксированных имён; флаг ``TABLE_CREATED`` выставляется до попытки создания таблицы. Временный shell-скрипт в контейнере имеет уникальное имя ``/tmp/g11-check-run-<hex>.sh`` и удаляется в finally. Расширение ``pg_walinspect`` — постоянная предпосылка (проверяется до создания объектов); скрипт его не создаёт и не удаляет, поэтому гонка жизненного цикла расширения между параллельными запусками невозможна.')
+$lines.Add('')
+$lines.Add('| Проверка | Результат |')
+$lines.Add('| --- | --- |')
+$lines.Add("| LSN до создания копий | ``$($values['LSN_BEFORE'])`` |")
+$lines.Add("| LSN непосредственно перед DELETE | ``$($values['LSN_PRE_DELETE'])`` |")
+$lines.Add("| LSN после DELETE | ``$($values['LSN_AFTER'])`` |")
+$lines.Add("| LSN после DELETE больше LSN перед DELETE | $lsnAdvancedAfterDelete |")
+$lines.Add("| LSN перед DELETE не меньше LSN до копий | $lsnBeforeNotAfterSnapshot |")
+$lines.Add("| WAL-сегмент до / после | ``$($values['WAL_SEGMENT_BEFORE'])`` / ``$($values['WAL_SEGMENT_AFTER'])`` |")
+$lines.Add("| Файлов WAL в каталоге до / после DELETE | $($values['WAL_FILES_BEFORE']) / $($values['WAL_FILES_AFTER']) (сохранены, не уменьшились: $walFilesKept) |")
+$lines.Add("| WAL-записей в интервале [LSN до DELETE, LSN после DELETE] (pg_walinspect) | $($values['WAL_RECORDS_IN_DELETE_INTERVAL']) (положительное число: $walRecordsPositive) |")
+$lines.Add("| pg_walinspect (предпосылка) | $walinspectPrerequisite (не создаётся и не удаляется скриптом: $walinspectReady) |")
+$lines.Add("| Строк в основной таблице после DELETE | $($values['PRIMARY_ROWS_AFTER_DELETE']) (0: $primaryDeleted) |")
+$lines.Add("| Размер pg_dump, байт | $($values['BACKUP_DUMP_SIZE']) |")
+$lines.Add("| SHA256 pg_dump до / после DELETE | ``$dumpHashBefore`` / ``$dumpHashAfter`` (совпадает: $dumpUnchanged) |")
+$lines.Add("| Файлы pg_basebackup (все файлы каталога) | $baseFiles |")
+$lines.Add("| Наличие base.tar.gz, pg_wal.tar.gz, backup_manifest | $baseFilesComplete |")
+$lines.Add("| Размер всех файлов pg_basebackup до / после DELETE, байт | $($values['BACKUP_BASE_SIZE_BEFORE']) / $($values['BACKUP_BASE_SIZE_AFTER']) |")
+$lines.Add("| SHA256 всех файлов pg_basebackup до / после DELETE | ``$baseListBefore`` / ``$baseListAfter`` (совпадает: $baseUnchanged) |")
+$lines.Add("| Удалённая строка в восстановленной копии (на момент до DELETE) | $($values['RESTORED_ROWS_FROM_BACKUP']) (1: $restoredPresent) |")
+$lines.Add('')
+$lines.Add('Условия PASS (все обязательны, иначе FAIL и код возврата 1): LSN после DELETE численно больше LSN непосредственно перед DELETE; WAL-записей в интервале [LSN до DELETE, LSN после DELETE] больше нуля; число файлов WAL после DELETE больше нуля и не меньше числа до DELETE; в основной таблице после DELETE 0 строк; SHA256 логической копии и SHA256 каждого файла каталога pg_basebackup (base.tar.gz, pg_wal.tar.gz, backup_manifest и дополнительные архивы при наличии) до и после DELETE совпадают; наличие base.tar.gz, pg_wal.tar.gz и backup_manifest обязательно; восстановленная копия содержит удалённую строку; pg_walinspect присутствует как предпосылка.')
+$lines.Add('')
+$lines.Add('Примечание к WAL-показателю: ``pg_get_wal_records_info`` считает все WAL-записи в интервале [LSN непосредственно до DELETE, LSN после DELETE], включая служебные записи; показатель не утверждает, что каждая запись порождена именно DELETE целевой таблицы. Положительное значение подтверждает наличие WAL-активности удаления и продвижение LSN.')
+$lines.Add('')
+$lines.Add('Вывод: DELETE из основной таблицы записал изменение в WAL (LSN продвинулся, WAL-сегменты не удалены), а резервные копии, снятые до DELETE, остались побайтно неизменными и содержат удалённую строку при восстановлении. Срок хранения резервных копий и WAL определяется политикой G11 (``docs/m3/g11-backup-wal-retention-policy.md``), а не операциями DELETE в основной таблице.')
+$lines.Add('')
+$lines.Add('Ограничение доказательства: проверка узкая и подтверждает инвариант «DELETE не очищает резервные копии и WAL» на локальном PostgreSQL 18.7. RPO ≤ 5 минут, RTO ≤ 4 часа, работа `archive_mode`, доставка WAL в отдельное хранилище, календарная очистка по retention и восстановление физической копии с WAL относятся к целевой инфраструктуре и этой проверкой не подтверждаются (см. политику G11, раздел 7). Восстановление выполняется из логической копии `pg_dump`; физическая копия `pg_basebackup` проверяется на наличие и неизменность SHA256, но не разворачивается и не запускается.')
+$lines.Add('')
+$lines.Add("Итог проверки: $result")
+
+$content = ($lines -join "`n") + "`n"
+
+if ($OutputPath) {
+    $resolved = [IO.Path]::GetFullPath((Join-Path (Get-Location) $OutputPath))
+    [IO.File]::WriteAllText($resolved, $content, (New-Object Text.UTF8Encoding($false)))
+    Write-Output "Saved: $resolved"
+}
+
+Write-Output $content
+
+if (-not $pass) {
+    exit 1
+}

@@ -1,0 +1,140 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: serviceflow
+      POSTGRES_USER: serviceflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - serviceflow-postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U serviceflow -d serviceflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:4.1-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-serviceflow}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    command: ["--migrate-only"]
+    profiles: ["migrate"]
+    restart: "no"
+    environment:
+      ConnectionStrings__ServiceFlow: Host=postgres;Port=5432;Database=serviceflow;Username=serviceflow;Password=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      Database__AutoMigrate: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__ServiceFlow: Host=postgres;Port=5432;Database=serviceflow;Username=serviceflow;Password=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      Database__AutoMigrate: "false"
+      OneC__BaseUrl: http://onec-mock:8080
+      OneC__Token: ${ONEC_TOKEN:-local-dev-token}
+      OneC__TimeoutSeconds: ${ONEC_TIMEOUT_SECONDS:-10}
+      Authentication__SeedUserName: admin
+      Authentication__SeedPassword: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
+      Authentication__SeedDisplayName: ServiceFlow Administrator
+      Authentication__SeedEmail: admin@serviceflow.local
+      Branches__SeedCode: HQ
+      Branches__SeedName: Headquarters
+      Branches__SeedDisplayTimezone: Asia/Dubai
+      Attachments__StoragePath: /var/lib/serviceflow/attachments
+    depends_on:
+      postgres:
+        condition: service_healthy
+      onec-mock:
+        condition: service_started
+    volumes:
+      - serviceflow-attachments:/var/lib/serviceflow/attachments
+    ports:
+      - "127.0.0.1:5080:8080"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    depends_on:
+      - api
+    ports:
+      - "127.0.0.1:8088:80"
+
+  analytics:
+    build:
+      context: ./analytics
+      dockerfile: Dockerfile
+    environment:
+      DATABASE_URL: postgresql://serviceflow:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/serviceflow
+      ANALYTICS_API_KEY: ${ANALYTICS_API_KEY:?Set ANALYTICS_API_KEY in .env}
+      ANALYTICS_ALLOWED_ORIGINS: ${ANALYTICS_ALLOWED_ORIGINS:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8081:8000"
+
+  analytics-worker:
+    build:
+      context: ./analytics
+      dockerfile: Dockerfile
+    command: ["python", "worker.py"]
+    environment:
+      DATABASE_URL: postgresql://serviceflow:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/serviceflow
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-serviceflow}:${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}@rabbitmq:5672/%2F
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  analytics-consumer:
+    build:
+      context: ./analytics
+      dockerfile: Dockerfile
+    command: ["python", "consumer.py"]
+    environment:
+      DATABASE_URL: postgresql://serviceflow:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/serviceflow
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-serviceflow}:${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}@rabbitmq:5672/%2F
+      PREFETCH_COUNT: ${CONSUMER_PREFETCH_COUNT:-10}
+      MAX_RETRIES: ${CONSUMER_MAX_RETRIES:-3}
+      RETRY_DELAY_MS: ${CONSUMER_RETRY_DELAY_MS:-5000}
+      CONSUMER_ACK_DELAY_SECONDS: ${CONSUMER_ACK_DELAY_SECONDS:-0}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  onec-mock:
+    build:
+      context: ./onec-mock
+      dockerfile: Dockerfile
+    environment:
+      SERVICEFLOW_TOKEN: ${ONEC_TOKEN:-local-dev-token}
+    ports:
+      - "127.0.0.1:8082:8080"
+
+volumes:
+  serviceflow-postgres:
+  serviceflow-attachments:

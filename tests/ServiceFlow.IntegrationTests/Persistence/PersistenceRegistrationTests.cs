@@ -15,7 +15,7 @@ public sealed class PersistenceRegistrationTests
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:ServiceFlow"] =
-                    "Host=127.0.0.1;Port=5433;Database=serviceflow;Username=serviceflow;Password=serviceflow"
+                    "Host=127.0.0.1;Port=5433;Database=serviceflow;Username=serviceflow;Password=__LOCAL_DB_PASSWORD__"
             })
             .Build();
 
@@ -30,6 +30,7 @@ public sealed class PersistenceRegistrationTests
         Assert.True(context.Database.IsNpgsql());
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<IUnitOfWork>());
         Assert.NotNull(scope.ServiceProvider.GetRequiredService<TransactionHelper>());
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<ITransactionRunner>());
     }
 
     [Fact]
@@ -39,7 +40,7 @@ public sealed class PersistenceRegistrationTests
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["SERVICEFLOW_CONNECTION"] =
-                    "Host=127.0.0.1;Port=5433;Database=serviceflow;Username=serviceflow;Password=serviceflow"
+                    "Host=127.0.0.1;Port=5433;Database=serviceflow;Username=serviceflow;Password=__LOCAL_DB_PASSWORD__"
             })
             .Build();
 
@@ -53,17 +54,14 @@ public sealed class PersistenceRegistrationTests
     }
 
     [Fact]
-    public void Does_not_register_context_when_connection_string_is_missing()
+    public void Throws_when_connection_string_is_missing()
     {
         var configuration = new ConfigurationBuilder().Build();
-
         var services = new ServiceCollection();
-        services.AddServiceFlowPersistence(configuration);
 
-        using var provider = services.BuildServiceProvider();
-        using var scope = provider.CreateScope();
+        var exception = Assert.Throws<InvalidOperationException>(
+            () => services.AddServiceFlowPersistence(configuration));
 
-        Assert.Null(scope.ServiceProvider.GetService<ServiceFlowDbContext>());
-        Assert.Null(scope.ServiceProvider.GetService<IUnitOfWork>());
+        Assert.Contains("PostgreSQL connection string is required", exception.Message, StringComparison.Ordinal);
     }
 }

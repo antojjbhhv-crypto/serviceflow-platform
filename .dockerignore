@@ -1,0 +1,10 @@
+**/bin
+**/obj
+**/node_modules
+**/dist
+**/TestResults
+**/__pycache__
+**/.pytest_cache
+.git
+.env
+docs

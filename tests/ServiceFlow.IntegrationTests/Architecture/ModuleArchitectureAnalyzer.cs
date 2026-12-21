@@ -11,6 +11,7 @@ internal static class ModuleArchitectureAnalyzer
         "Authentication",
         "Customers",
         "Equipment",
+        "Operations",
         "ServiceRequests",
         "WorkOrders",
         "Scheduling",
@@ -286,6 +287,7 @@ internal static class ModuleArchitectureAnalyzer
     }
 
     private static bool IsCompilerGeneratedType(string? namespaceName, string name) =>
+        string.IsNullOrEmpty(namespaceName) ||
         name.StartsWith("<", StringComparison.Ordinal) ||
         namespaceName is "Microsoft.CodeAnalysis" or "System.Runtime.CompilerServices" ||
         (namespaceName?.StartsWith("Microsoft.CodeAnalysis.", StringComparison.Ordinal) ?? false);

@@ -27,4 +27,16 @@ public static class ApiErrorFactory
 
     public static ApiErrorResponse Conflict(string message, string traceId) =>
         new(new ApiError("conflict", message, traceId));
+
+    public static ApiErrorResponse NotFound(string message, string traceId) =>
+        new(new ApiError("not_found", message, traceId));
+
+    public static ApiErrorResponse TooManyRequests(string traceId) =>
+        new(new ApiError("too_many_requests", "Too many requests. Retry later.", traceId));
+
+    public static ApiErrorResponse PreconditionFailed(string message, string traceId) =>
+        new(new ApiError("precondition_failed", message, traceId));
+
+    public static ApiErrorResponse Custom(string code, string message, string? traceId = null) =>
+        new(new ApiError(code, message, traceId));
 }

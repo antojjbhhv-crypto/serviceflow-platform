@@ -1,7 +1,8 @@
 # ServiceFlow — ER-диаграмма и модель данных
 
-- **Статус:** Proposed, rev 5.1 (учтено финальное ревью от 2026-12-10)
-- **Дата:** 2026-12-10
+- **Статус:** Accepted, rev 5.2.5 (применено 2026-12-17; G3 ER amendment rev3; Identity claim-key correction rev1; G16 WorkLog amendment — addendum в §4.4.1; G15 RepairTask amendment — addendum в §4.4.2; G9 Estimate terms amendment — addendum в §4.4.3; S7.1 rework_reason amendment — addendum в §4.4.4)
+- **Дата:** 2026-12-13
+- **Основание:** S0 Decision Register Addendum ER rev5.2; G3 ER amendment rev3
 - **База данных:** PostgreSQL 18
 - **Смежность:** ADR-0001 (границы модулей, клиентская идентичность, филиалы, Identity, правила архивирования)
 
@@ -15,9 +16,9 @@
 6. **Инвариант одного активного заказа.** На одну заявку — не более одного «живого» ремонтного заказа (partial unique в §4).
 7. **1С — источник складской истины.** Остатки и резервы — только снимки. Резервирование идемпотентно на уровне запроса (`part_reservation_requests.request_id` + `payload_hash`), строки запроса — в `part_reservation_items` со ссылкой `reservation_request_id`.
 8. **Аудит — append-only.** `audit_logs` не редактируется и не удаляется через приложение.
-9. **Учётные записи — ASP.NET Core Identity, ключи Guid.** `users`, `roles`, `user_roles` сопоставлены с `IdentityUser<Guid>`, `IdentityRole<Guid>`, `IdentityUserRole<Guid>`; claims/logins/tokens используют `Guid` в generic-конфигурации. Ответственность за логины, внешние входы, токены и блокировки несут штатные Identity-таблицы (`user_logins`, `user_tokens`, `user_claims`, `role_claims`), см. ADR B5.
+9. **Учётные записи — ASP.NET Core Identity, ключи Guid.** `users`, `roles`, `user_roles` сопоставлены с `IdentityUser<Guid>`, `IdentityRole<Guid>`, `IdentityUserRole<Guid>`; FK claims/logins/tokens ссылаются на `Guid`-ключи пользователей/ролей. Технические первичные ключи `user_claims.id` и `role_claims.id` имеют тип `integer`, как в стандартных `IdentityUserClaim<Guid>`/`IdentityRoleClaim<Guid>`. Ответственность за логины, внешние входы, токены и блокировки несут штатные Identity-таблицы (`user_logins`, `user_tokens`, `user_claims`, `role_claims`), см. ADR B5. Для v1 на ASP.NET Core Identity 10 применяется schema version 2; passkey schema version 3 не включена до отдельного ER-решения.
 10. **Изоляция по филиалам** — через атрибут и явную таблицу доступа; домашний и исполняющий филиал — разные понятия (см. §5 и ADR B4).
-11. **Архивирование и сроки хранения** — §8; жёсткое удаление доменных данных запрещено.
+11. **Архивирование и сроки хранения** — §8; жёсткое удаление доменных данных запрещено. Справочники категорий и моделей оборудования деактивируются через `is_active`, а не удаляются.
 12. **Миграции** — EF Core migrations, применяются контролируемо при первом запуске; удаление основного volume PostgreSQL при обычном перезапуске запрещено.
 
 ## 2. ER-диаграмма
@@ -70,14 +71,14 @@ erDiagram
     }
 
     USER_CLAIMS {
-        uuid id PK
+        integer id PK
         uuid user_id FK
         text claim_type
         text claim_value
     }
 
     ROLE_CLAIMS {
-        uuid id PK
+        integer id PK
         uuid role_id FK
         text claim_type
         text claim_value
@@ -144,6 +145,7 @@ erDiagram
         uuid parent_id FK
         text code
         text name
+        boolean is_active
     }
 
     EQUIPMENT_MODELS {
@@ -152,6 +154,7 @@ erDiagram
         text manufacturer
         text model_name
         jsonb specifications
+        boolean is_active
     }
 
     ASSETS {
@@ -242,15 +245,17 @@ erDiagram
         numeric actual_hours
         text status
         timestamptz created_at
+        varchar client_key NULL
+        varchar request_fingerprint NULL
     }
 
     WORK_LOGS {
         uuid id PK
         uuid work_order_id FK
         uuid technician_id FK
-        timestamptz started_at
-        timestamptz ended_at
-        integer minutes
+        timestamptz started_at NOT NULL
+        timestamptz ended_at NULL
+        integer minutes NULL
         text comment
     }
 
@@ -264,6 +269,9 @@ erDiagram
         numeric extra_total
         numeric total
         char currency
+        numeric tax_rate
+        numeric tax_amount
+        numeric total_with_tax
         uuid approved_by FK
         timestamptz approved_at
         text rejection_reason
@@ -499,7 +507,7 @@ erDiagram
 | `customers` | Клиенты | `kind`: person/company; домашний филиал |
 | `customer_contacts` | Контактные лица клиента | partial unique одного primary-контакта |
 | `customer_user_accounts` | Привязка логина к клиенту и контактному лицу | пользователь Customer — член конкретного клиента |
-| `equipment_categories` / `equipment_models` | Справочник техники | UNIQUE(manufacturer, model_name) |
+| `equipment_categories` / `equipment_models` | Справочник техники | `is_active`; UNIQUE(manufacturer, model_name); используемые записи деактивируются, не удаляются |
 | `assets` | Единицы оборудования | `inventory_number` уникален |
 | `service_requests` | Заявки | `branch_id` — исполняющий филиал; `customer_contact_id` — податель |
 | `work_orders` | Ремонтные заказы | статус-машина с CANCELLED/REJECTED и причинами; отмена фиксирует инициатора, код причины, автора и время |
@@ -525,11 +533,12 @@ erDiagram
 ### 4.1. Уникальность
 
 - `users.email`, `users.normalized_email`, `users.user_name`, `users.normalized_user_name`, `roles.code`, `roles.normalized_name`, `branches.code` — unique.
+- `user_claims.id` и `role_claims.id` — технические `integer` Identity PK; `user_claims.user_id` и `role_claims.role_id` остаются UUID FK.
 - `assets.inventory_number` — unique.
 - `parts.sku`, `parts.external_1c_id` — unique.
 - `service_requests.number`, `work_orders.number` — unique.
 - `ESTIMATES` — UNIQUE `(work_order_id, version)`.
-- `EQUIPMENT_MODELS` — UNIQUE `(manufacturer, model_name)`.
+- `EQUIPMENT_MODELS` — UNIQUE `(manufacturer, model_name)`; ограничение глобальное и не зависит от `is_active`; частичный уникальный индекс по активным моделям не вводится.
 - `PART_RESERVATION_ITEMS` — UNIQUE `(reservation_request_id, part_id)`.
 - `INTEGRATION_INBOX` — UNIQUE `(source, external_id)`.
 - `INTEGRATION_OUTBOX.idempotency_key` — unique.
@@ -556,14 +565,60 @@ erDiagram
 - `integration_outbox (status, next_attempt_at)`.
 - `integration_logs (created_at)`.
 
-### 4.4. Проверочные ограничения и межтабличные инварианты
+### 4.4.1. G16 WorkLog amendment (ER addendum, rev 5.2.2)
+
+Узкий baseline-addendum к принятому решению G16 (S0 Decision Register §3, G16). Изменяет только `WORK_LOGS`; другие таблицы, G8/D-08, G15 и G9 не затрагивает.
+
+| Состояние | `started_at` | `ended_at` | `minutes` |
+| --- | --- | --- | --- |
+| открытая запись (`StartWorkLog`) | `NOT NULL`, текущее UTC-время | `NULL` | `NULL` |
+| закрытая запись (`StopWorkLog`) | без изменений | текущее UTC-время, `>= started_at` | `floor((ended_at - started_at) / 60s)` |
+
+Проверки БД (миграция `20261217163513_S52WorkLogPersistence`):
+
+- `started_at NOT NULL`;
+- `ck_work_logs_state`: `(ended_at IS NULL AND minutes IS NULL) OR (ended_at >= started_at AND minutes = floor(extract(epoch FROM (ended_at - started_at)) / 60))`;
+- `ck_work_logs_minutes_non_negative`: `minutes IS NULL OR minutes >= 0`;
+- FK `work_order_id → work_orders(id)` и `technician_id → users(id)` — `RESTRICT`.
+
+Доменные правила: запись — дочерняя сущность `WorkOrder` (WL-01, WL-06) и не переносится между заказами (WL-02); `StartWorkLog` — только для заказа в `IN_PROGRESS`/`REWORK` с назначенным техником и только этим техником (G15-X11); `StopWorkLog` — только для открытой записи этого техника по этому заказу; ручной ввод и редактирование `minutes` запрещены; пересечения интервалов не проверяются (G8/D-08). Изменение выполняется с блокировкой корня `WorkOrder` `FOR UPDATE` (M2 §12.4).
+
+### 4.4.2. G15 RepairTask amendment (ER addendum, rev 5.2.3)
+
+Узкий baseline-addendum к принятому решению G15 rev 11 (§5.4) и решению владельца от 2026-12-17 об открытии S5.3 и идемпотентности `AddRepairTask` (`docs/m3/decisions/g15-repairtask-s53-er-addendum-rev1.md`). Изменяет только `REPAIR_TASKS`; другие таблицы, G15 для Customer/Asset, G8, G9 и G16 не затрагивает.
+
+- Миграция `20261217164000_S53RepairTaskPersistence`: таблица `repair_tasks` получает колонки `client_key varchar(128) NULL` и `request_fingerprint varchar(64) NULL` (пара новая, ER-ревизия, а не статусная команда).
+- CHECK: `ck_repair_tasks_status` — `status IN ('PLANNED','IN_PROGRESS','COMPLETED','CANCELLED')` (верхний регистр, как G15 §5.1 п. 10); `ck_repair_tasks_planned_hours` — `planned_hours >= 0` (RT-02); `ck_repair_tasks_actual_hours` — `actual_hours IS NULL OR actual_hours >= 0`; `ck_repair_tasks_description_not_empty` — `btrim(description, …) <> ''` (RT-01/описание задано); `ck_repair_tasks_client_key` — `(client_key IS NULL AND request_fingerprint IS NULL) OR (client_key IS NOT NULL AND request_fingerprint IS NOT NULL AND char_length(client_key) BETWEEN 1 AND 128 AND char_length(request_fingerprint) = 64)`.
+- UNIQUE: `ux_repair_tasks_work_order_client_key (work_order_id, client_key) WHERE client_key IS NOT NULL` — RepairTask-Key идемпотентен в пределах одного заказа; тот же ключ в другом заказе — отдельная область.
+- FK `work_order_id → work_orders(id)` — `RESTRICT`; индекс `ix_repair_tasks_work_order_id`.
+- Доменные правила: `AddRepairTask` создаёт задачу только в `PLANNED` и только при `WorkOrder` не в `QUALITY_CHECK`/`COMPLETED`/`DELIVERED`/`CANCELLED`/`REJECTED` (G15-X6); `UpdateRepairTask` меняет только `description`/`planned_hours` и только в `PLANNED`; `StartRepairTask` (`PLANNED → IN_PROGRESS`) и `CompleteRepairTask` (`IN_PROGRESS → COMPLETED`) — только назначенным Technician при `WorkOrder.IN_PROGRESS` (в `REWORK` требуется `StartRework`); `CancelRepairTask` (`PLANNED`/`IN_PROGRESS → CANCELLED`) — Dispatcher/Manager/Admin с причиной 1..1000 символов. `COMPLETED`/`CANCELLED` терминальны. `WorkOrder` не переходит в `QUALITY_CHECK`/`COMPLETED`/`DELIVERED` с открытыми задачами (G15-X7); при `CANCELLED`/`REJECTED` заказа открытые задачи отменяются в той же транзакции системной командой с кодами `WORK_ORDER_CANCELLED`/`WORK_ORDER_REJECTED` от `SystemActor.UserId` (G15 §5.7). Все команды блокируют корень `WorkOrder` `FOR UPDATE` (M2 §12.4).
+
+#### 4.4.3. G9 Estimate terms amendment (ER addendum, rev 5.2.4)
+
+Узкий addendum к решению G9 (D-09, S0 Decision Register; `docs/m3/decisions/g9-estimate-rules-decision-rev1.md`, принято владельцем 2026-12-17). Изменяет только `ESTIMATES`.
+
+- Миграция `20261217183500_S45EstimateTerms`: колонки `tax_rate numeric(5,2) NOT NULL DEFAULT 0`, `tax_amount numeric(18,2) NOT NULL DEFAULT 0`, `total_with_tax numeric(18,2) NOT NULL DEFAULT 0`. Для существующих строк: `tax_amount = round(total * tax_rate / 100, 2)`, `total_with_tax = total + tax_amount` (при `tax_rate = 0` это `total_with_tax = total`). Preflight-проверка до добавления CHECK валют: при наличии строк с валютой вне allowlist миграция завершается ошибкой (требуется аудит данных), значения валют не переписываются.
+- CHECK: `ck_estimates_currency_allowed` — `currency IN ('RUB','USD','EUR','CNY','KZT','BYN','UAH','TRY','GBP')` (вместо `ck_estimates_currency_format ~ '^[A-Z]{3}$'`); `ck_estimates_tax_rate_range` — `tax_rate >= 0 AND tax_rate <= 100`; `ck_estimates_tax_consistency` — `tax_rate >= 0 AND tax_amount >= 0 AND total_with_tax >= 0 AND tax_amount = round(total * tax_rate / 100, 2) AND total_with_tax = total + tax_amount`.
+- Доменные правила: валюта фиксируется на версии (`default EUR`), налоговые поля и `valid_until` меняются только в `DRAFT` (`SetEstimateTerms`), итоги пересчитываются half-up: `tax_amount = round(total * tax_rate / 100, 2)`, `total_with_tax = total + tax_amount`; `total` остаётся суммой округлённых `line_total` (EST-08) и применяется к заказу через `ApplyApprovedEstimate` без налога. `valid_until` — необязательная UTC-дата: при установке не в прошлом и не более 365 дней вперёд; `Approve`/`Reject` просроченной (`valid_until < today`) версии в статусе `PendingApproval` дают `ESTIMATE_EXPIRED` (409), нужна новая версия; после `APPROVED` новые версии не создаются (EST-11 сохраняется).
+
+### 4.4.4. S7.1 rework_reason amendment (ER addendum, rev 5.2.5)
+
+Узкое уточнение S7.1 (решение владельца от 2026-12-17: причина `REWORK_REQUIRED` обязательна). Изменяет только `WORK_ORDERS`: фактическая колонка `rework_reason` (ER §6.2 `REWORK`, M2 §11.6 `FailQualityCheck`).
+
+- Миграция `20261217185000_S71ReworkReason`: `work_orders.rework_reason text NOT NULL DEFAULT ''`; существующие строки в статусе `Rework` с пустой причиной получают `legacy_rework` (иначе новый CHECK не пройдёт); CHECK `ck_work_orders_rework_reason` — `status <> 'Rework' OR btrim(rework_reason) <> ''`.
+- Доменные правила: `FailQualityCheck(reason)` принимает причину 1..1000 символов после trim (пустая/длинная → 400 `REWORK_REASON_REQUIRED`), сохраняет её в `WorkOrder.rework_reason`; `WorkOrderDto.reworkReason`; аудит `workorder.quality.rework`; роль — Administrator/Dispatcher (решение владельца 2026-12-17), Technician/Manager не допускаются. Причина сохраняется после `Rework → InProgress → Completed → Delivered`.
+
+## 4.4. Проверочные ограничения и межтабличные инварианты
 
 - статусы заявок, заказов, смет и резервов — check по перечислениям (§6);
 - `priority IN ('Low','Normal','High','Critical')`;
 - `WORK_ORDERS`: CHECK `cancel_initiator IN ('SERVICE_CENTER','CUSTOMER','SYSTEM')`; CHECK `(status = 'CANCELLED') = (cancelled_at IS NOT NULL AND cancelled_by IS NOT NULL AND cancel_initiator IS NOT NULL AND cancel_reason_code IS NOT NULL AND cancel_reason IS NOT NULL)`; CHECK `status <> 'CANCELLED' OR cancel_reason_code IN ('DUPLICATE','NOT_REPAIRABLE','CUSTOMER_DECLINED','PARTS_UNAVAILABLE','OTHER')`; CHECK `status = 'CANCELLED' OR (cancelled_at IS NULL AND cancelled_by IS NULL AND cancel_initiator IS NULL AND cancel_reason_code IS NULL AND cancel_reason IS NULL)`;
 - денежные поля — `numeric(18,2)`, `>= 0`; правила округления — ADR §2.3;
 - quantity — `numeric(18,4)`, `> 0`; `minutes` — целое, `>= 0`;
-- `WORK_LOGS`: CHECK `ended_at >= started_at` и CHECK `minutes = floor(extract(epoch FROM (ended_at - started_at)) / 60)`;
+- `WORK_LOGS`: see §4.4.1 (G16 amendment). `started_at NOT NULL`; `ended_at` и `minutes` nullable; CHECK `(ended_at IS NULL AND minutes IS NULL) OR (ended_at >= started_at AND minutes = floor(extract(epoch FROM (ended_at - started_at)) / 60))`; CHECK `minutes IS NULL OR minutes >= 0`;
+- `REPAIR_TASKS`: see §4.4.2 (G15 RepairTask amendment). CHECK `status IN ('PLANNED','IN_PROGRESS','COMPLETED','CANCELLED')`; `planned_hours >= 0`; `actual_hours IS NULL OR actual_hours >= 0`; непустое `description`; пара `client_key`/`request_fingerprint`; UNIQUE `(work_order_id, client_key) WHERE client_key IS NOT NULL`;
+- `ESTIMATES`: see §4.4.3 (G9 amendment). CHECK `currency IN ('RUB','USD','EUR','CNY','KZT','BYN','UAH','TRY','GBP')`; `tax_rate` 0..100; `tax_amount = round(total * tax_rate / 100, 2)`; `total_with_tax = total + tax_amount`;
+- `WORK_ORDERS`: see §4.4.4 (S7.1 amendment). CHECK `status <> 'Rework' OR btrim(rework_reason) <> ''`;
 - `APPOINTMENTS`: CHECK `ends_at > starts_at`; защита от пересечения активных назначений — `EXCLUDE USING gist (technician_id WITH =, tstzrange(starts_at, ends_at) WITH &&) WHERE (status IN ('PLANNED','CONFIRMED'))` (требует расширения `btree_gist`);
 - `DIAGNOSTICS.is_final=true` — завершённая и утверждённая диагностика; не более одной на заказ; после фиксации запись read-only;
 - `currency` — `CHAR(3)` (ISO-4217), CHECK валидных кодов;
@@ -573,7 +628,15 @@ erDiagram
 - `service_requests (customer_id, customer_contact_id) → customer_contacts(customer_id, id)` — контакт принадлежит клиенту (при `contact_id IS NULL` FK не проверяется, MATCH SIMPLE);
 - `service_requests (customer_id, asset_id) → assets(customer_id, id)` — оборудование принадлежит клиенту;
 - `customer_user_accounts (customer_id, contact_id) → customer_contacts(customer_id, id)` — контакт учётной записи принадлежит клиенту;
-- `consumed_parts.reservation_item_id` — если задан, то цепочка обязана принадлежать тому же заказу и детали: `reservation_item.request.work_order_id = consumed_parts.work_order_id` и `reservation_item.part_id = consumed_parts.part_id` (доменный инвариант + тест; SQL-проверка через триггер при необходимости).
+- `consumed_parts.reservation_item_id` — если задан, то цепочка обязана принадлежать тому же заказу и детали: `reservation_item.request.work_order_id = consumed_parts.work_order_id` и `reservation_item.part_id = consumed_parts.part_id` (доменный инвариант + тест; SQL-проверка через триггер при необходимости);
+- `equipment_categories.is_active` и `equipment_models.is_active` — `boolean NOT NULL DEFAULT true`; существующие строки после миграции получают `true`;
+- новые категории и модели создаются активными; создание неактивных записей в v1 не вводится. Активную модель нельзя создать в неактивной категории или переместить в неактивную категорию;
+- активная модель обязана принадлежать активной категории; активная категория с родителем обязана иметь активного родителя. Это межтабличный доменный инвариант; обычный CHECK его не выражает, проверка выполняется в транзакции;
+- деактивация категории выполняется только после деактивации всех категорий-потомков и всех моделей в её поддереве; каскадная деактивация не выполняется. Неактивная модель не используется для новых `assets`; существующие `assets` и их обслуживание сохраняются;
+- перемещение категории (`parent_id`) не входит в v1 до отдельного согласования протокола CAT-03;
+- порядок блокировок и транзакционные правила — по G3 ER amendment rev3 §7.2; при реактивации модели после блокировки повторно читается фактический `category_id`, и неактивная фактическая категория даёт `PRECONDITION`;
+- `equipment_categories.parent_id → equipment_categories.id`, `equipment_models.category_id → equipment_categories.id`, `assets.model_id → equipment_models.id` — `ON DELETE RESTRICT`; каскадное удаление связанных данных запрещено;
+- межтабличные проверки активности выполняются в прикладной транзакции; отложенный `constraint trigger` — желательная, но не обязательная для v1 защита.
 
 ## 5. Клиентская идентичность, филиалы и ключевые понятия
 
@@ -735,6 +798,7 @@ erDiagram
 | --- | --- |
 | Клиенты, оборудование, заявки, заказы | `archived_at`, `archived_by`, `archive_reason`; бизнес-статус не меняется; история сохраняется |
 | Контакты, учётные записи клиента | деактивация (`status`), не удаление; логин можно заблокировать |
+| Справочники категорий и моделей оборудования | деактивация (`is_active = false`), не удаление; существующие `assets` и история сохраняются; новые регистрации с неактивной моделью запрещены |
 | Вложения | удаляются вместе с архивом родительской сущности после grace-периода (по умолчанию 30 дней), если отсутствуют причины к хранению |
 | Уведомления | purge через 90 дней (параметр) |
 | `integration_logs` | хранение 90 дней (параметр), архивная выгрузка |
@@ -750,4 +814,6 @@ erDiagram
 ## 9. Смежные артефакты
 
 - [ADR-0001](adr/0001-architecture-and-boundaries.md) — границы модулей, клиентская идентичность, филиалы, Identity, резервирование, правила архивирования.
+- [G3 ER amendment rev3](m3/decisions/g3-er-amendment-equipment-reference-activity-rev3.md) — активность `EquipmentCategory`/`EquipmentModel`, порядок блокировок и тест-критерии.
+- [S0 Decision Register Addendum ER rev5.2](m3/s0-decision-register-addendum-er-rev5.2.md) — принятие ER rev5.2 и порядок применения.
 - [Черновики Milestone 0](milestone-0-issues.md) — задачи Milestone 0 (проверка этой схемы, API-контракт, контракт 1С, статус-машина и матрица прав).

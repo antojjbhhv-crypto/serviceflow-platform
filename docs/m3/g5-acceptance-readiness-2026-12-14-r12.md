@@ -1,0 +1,135 @@
+# G5 — результат попытки формальной приёмки (2026-12-14, r12)
+
+## Изменение r12
+
+Исправлены только устаревшие причины Blocked для сценариев 60, 65 и 69: Contact-схема реализована, поведенческая приёмка по-прежнему требует harness. Код и архивы r6–r11 не изменялись.
+
+## Метод
+
+Проверены принятые критерии `g5-idempotency-acceptance-criteria-rev13.md` (85 сценариев), существующий код и все автоматические тесты. На реальном PostgreSQL 18 выполнены:
+
+- unit-тесты: 32/32;
+- integration-тесты: 82/82;
+- из них G5-примитивы: `G5PrimitiveTests` (9 тестов);
+- новые проверки Contact-схемы: `CustomerContactSchemaTests` (3 теста);
+- проверки модели Identity, миграций и seed.
+
+Новые G5 acceptance-тесты в этом раунде не добавлялись. Сценарий считается `Passed` только при наличии прямого автоматического доказательства; при отсутствии harness — `Blocked`; при противоречии схеме — `Failed`.
+
+## Итог
+
+| Статус | Количество |
+|---|---:|
+| Passed | 9 |
+| Failed | 0 |
+| Blocked | 76 |
+| **Всего** | **85** |
+
+**G5 не закрыт.** Формальные статусы S0/G5/S2/S3/S4 и Gate R1 не менялись.
+
+## Критические блокеры
+
+1. **Нет acceptance-harness для 85 сценариев.** В репозитории существуют только 9 G5-примитивов (lock_key, fingerprint, JCS, key validation). Нет тестового harness для конкурентных транзакций, advisory/FOR SHARE/FOR UPDATE блокировок, HTTP-middleware, replay, очистки и Identity-сценариев.
+2. **Contact-схема реализована.** Добавлена миграция `20261214164601_AddCustomerContacts`: таблица `customer_contacts`, уникальность `(customer_id, id)`, `contact_id` в `customer_user_accounts`, UNIQUE `(contact_id)` и составной FK с `RESTRICT`. Сценарии 70, 74, 79 теперь проходят; Contact-части 60, 65, 69 всё ещё требуют harness.
+3. **Многие сценарии требуют незапущенной инфраструктуры проверки.** Это относится к конкурентным порядкам блокировок (1–10, 31, 36–40, 49–50, 52–58, 64, 66–67, 71–73, 82, 84–85), HTTP-валидации (23–27, 44, 53, 62), replay/очистке (14–16, 28–29, 33, 59, 77) и ролям/доступу (47–48, 68, 75–76, 80–81).
+
+## Матрица 85 сценариев
+
+| # | Краткое содержание | Статус | Доказательство / причина |
+|---:|---|---|---|
+| 1 | Один ключ и тело: busy, один эффект | Blocked | Нет harness конкурентного захвата |
+| 2 | Один ключ, другое тело: busy, не 409 | Blocked | Нет harness |
+| 3 | Завершённый запрос: replay | Blocked | Нет harness |
+| 4 | Завершённый запрос: 409 | Blocked | Нет harness |
+| 5 | Откат и повтор | Blocked | Нет harness |
+| 6 | Разные ключи не блокируют | Blocked | Нет harness |
+| 7 | Один ключ у разных пользователей/филиалов/global | Blocked | Нет harness |
+| 8 | Истёкшая запись и конкурентный захват | Blocked | Нет harness |
+| 9 | Освобождение advisory при commit/rollback | Blocked | Нет harness |
+| 10 | Pre-advisory 55P03 → 503 concurrent_update | Blocked | Нет harness |
+| 11 | 400/422 не оставляет запись | Blocked | Нет harness |
+| 12 | Сохраняются только 2xx | Blocked | Нет harness |
+| 13 | CHECK response_status | Blocked | Проверяется только наличие constraint, не значения |
+| 14 | Байты тела и заголовки replay | Blocked | Нет harness |
+| 15 | Запрещённые заголовки не сохраняются | Blocked | Нет harness |
+| 16 | Ответ > 64 KiB откатывает транзакцию | Blocked | Нет harness |
+| 17 | resource_type/resource_id оба NULL или оба заполнены | Blocked | Проверяется только наличие constraint |
+| 18 | expires_at = created_at + 168h | Blocked | Проверяется только наличие constraint |
+| 19 | Дублирующиеся JSON-ключи → 400 | **Passed** | `Canonical_json_rejects_duplicate_properties` |
+| 20 | NaN/Infinity и выход за IEEE 754 → 400 | Blocked | Нет теста |
+| 21 | JCS различает строки без NFC-нормализации | Blocked | Нет теста |
+| 22 | -0 и числа по RFC 8785 | **Passed** | `Canonical_json_matches_rfc8785_numbers` |
+| 23 | Content-Type нормализация | Blocked | Нет harness |
+| 24 | Иной charset → 415 | Blocked | Нет harness |
+| 25 | Неподдерживаемый Accept → 406 до захвата | Blocked | Нет harness |
+| 26 | Query на G5-endpoint → 400 | Blocked | Нет harness |
+| 27 | Длина и символы Idempotency-Key | Blocked | Есть только тест comma/short; полного harness нет |
+| 28 | Отзыв доступа до replay | Blocked | Нет harness |
+| 29 | Replay без нового события/outbox/аудита | Blocked | Нет harness |
+| 30 | Прямой дубликат отклоняется уникальным индексом | Blocked | Нет DB-теста вставки |
+| 31 | Коллизия lock_key | Blocked | Нет harness |
+| 32 | FK users/branches с RESTRICT | Blocked | Модель проверяет DeleteBehavior, удаление в БД не проверяется |
+| 33 | Очистка только истёкших записей | Blocked | Нет harness |
+| 34 | endpoint длиной 1 и 2048 байт | Blocked | Нет harness |
+| 35 | Многобайтный endpoint | Blocked | Нет harness |
+| 36 | 23505 после бизнес-вставки: savepoint rollback | Blocked | Нет harness |
+| 37 | 23505 при активной записи | Blocked | Нет harness |
+| 38 | 23505 при истёкшей записи | Blocked | Нет harness |
+| 39 | 23505 по другому constraint | Blocked | Нет harness |
+| 40 | ROLLBACK TO SAVEPOINT сохраняет advisory | Blocked | Нет harness |
+| 41 | Векторы lock_key 1–4 | **Passed** | `Lock_key_matches_vector_1..4` |
+| 42 | Асимметричный вектор 4 | **Passed** | `Lock_key_matches_vector_4` |
+| 43 | Векторы fingerprint 1–2 | **Passed** | `Fingerprint_matches_vector_1..2` |
+| 44 | Query/route/header/JCS меняют fingerprint | Blocked | Есть только векторы 1–2 |
+| 45 | roles.code/name, claims из user_roles | Blocked | Проверяется mapping полей, не claims/поведение |
+| 46 | users.concurrency_stamp vs security_stamp | Blocked | Проверяется mapping, не конкурентное обновление |
+| 47 | Вход только при ACTIVE | Blocked | Проверяется только `CanSignInAsync`, не cookie/статус |
+| 48 | Cookie при status <> ACTIVE | Blocked | Нет harness |
+| 49 | EF Core после 23505: новый DbContext, та же транзакция | Blocked | Нет harness |
+| 50 | Внешний вызов не выполняется до commit | Blocked | Нет harness |
+| 51 | Имена Identity-таблиц users/roles/user_roles | **Passed** | `IdentityModelTests` и миграционный тест |
+| 52 | Конкурентная деактивация пользователя | Blocked | Нет harness |
+| 53 | Два заголовка Idempotency-Key | Blocked | Нет harness |
+| 54 | ROLLBACK TO SAVEPOINT и DbContext/DbConnection | Blocked | Нет harness |
+| 55 | EF retry внутри G5 отключён | Blocked | Нет harness |
+| 56 | Отзыв доступа и сериализация блокировок | Blocked | Нет harness |
+| 57 | Параллельное обновление Identity-полей | Blocked | Нет harness |
+| 58 | Ранние выходы закрывают транзакцию и блокировки | Blocked | Нет harness |
+| 59 | Replay прекращается через 168 часов | Blocked | Нет harness |
+| 60 | Target-филиал для Customer/Contact/ServiceRequest | Blocked | Нет harness; Contact schema implemented, behavioral acceptance requires dedicated harness |
+| 61 | Неизменяемость customers.branch_id | Blocked | Нет harness |
+| 62 | Запятая в Idempotency-Key и объединение заголовков | Blocked | Есть только unit-тест comma; HTTP/прокси не проверялись |
+| 63 | Удаление не очищает backup/WAL | Blocked | Нет harness (политика G11) |
+| 64 | Конкурентная смена users.branch_id в двух порядках | Blocked | Нет harness |
+| 65 | ServiceRequest.branch_id = customers.branch_id | Blocked | Нет harness; Contact schema implemented, behavioral acceptance requires dedicated harness |
+| 66 | Неактивный филиал → 409 branch_inactive | Blocked | Нет harness |
+| 67 | Pre-advisory FOR SHARE timeout → 503 | Blocked | Нет harness |
+| 68 | Минимальная авторизация 403 | Blocked | Нет harness |
+| 69 | Единый источник домашнего филиала Customer | Blocked | Нет harness; Contact schema implemented, behavioral acceptance requires dedicated harness |
+| 70 | Физические таблицы и UNIQUE contact_id | **Passed** | `Physical_contact_schema_and_constraints_exist`: `customer_contacts`, UNIQUE `(customer_id, id)`, UNIQUE `(contact_id)` |
+| 71 | Несколько ожиданий lock_timeout | Blocked | Нет harness |
+| 72 | SET LOCAL lock_timeout после pre-advisory | Blocked | Нет harness |
+| 73 | Отзыв customer_user_accounts | Blocked | Нет harness |
+| 74 | Составной FK customer_contacts | **Passed** | `Contact_of_another_customer_is_rejected_by_composite_foreign_key` (23503) |
+| 75 | access_scope IS NOT NULL не даёт доступ | Blocked | Нет harness |
+| 76 | Customer с users.branch_id IS NULL | Blocked | Нет harness |
+| 77 | Retry после истёкшей записи | Blocked | Нет harness |
+| 78 | Seed-строка основного филиала | Blocked | Наличие строки проверяется seed-тестом; 403 без строки не проверяется |
+| 79 | customer_user_accounts.contact_id IS NULL | **Passed** | `Null_contact_id_binds_the_account_to_the_whole_customer` |
+| 80 | Роли на POST /categories и /models | Blocked | Нет HTTP/harness-теста |
+| 81 | Смена основного филиала X→Y | Blocked | Нет harness |
+| 82 | Конкурентное переназначение филиала | Blocked | Нет harness |
+| 83 | Последовательная защита основной строки доступа | Blocked | Нет harness |
+| 84 | Конкурентный отзыв дополнительного доступа | Blocked | Нет harness |
+| 85 | Первоначальное назначение атомарно | Blocked | Seed-тесты частично покрывают; полный rollback-сценарий не проверен |
+
+## Что нужно для следующего раунда
+
+1. Создать G5 acceptance-harness с управляемыми транзакциями и синхронизацией (barrier/latch) для конкурентных сценариев.
+2. Добавить тесты пакетами: 1–18, 19–35, 36–59, 60–85; после каждого пакета фиксировать Passed/Failed/Blocked.
+3. Только после 85/85 обновлять формальный статус G5.
+
+## Ограничения
+
+- DLQ replay, dashboard на event projection, административное управление Customer membership и тесты Decimal NaN/Infinity не входили в этот раунд.
+- Никакие G5-документы, r6–r9 и замороженные компоненты не изменялись.

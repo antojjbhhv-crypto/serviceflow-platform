@@ -18,6 +18,7 @@ public sealed class ServiceFlowDbContextFactory : IDesignTimeDbContextFactory<Se
         var options = new DbContextOptionsBuilder<ServiceFlowDbContext>()
             .UseNpgsql(connectionString, builder =>
                 builder.MigrationsAssembly(typeof(ServiceFlowDbContext).Assembly.FullName))
+            .UseApplicationServiceProvider(IdentityModelServiceProvider.Instance)
             .Options;
 
         return new ServiceFlowDbContext(options);

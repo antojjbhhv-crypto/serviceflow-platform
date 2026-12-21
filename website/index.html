@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ServiceFlow — Servicecenter- und Gerätemanagement</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <strong>ServiceFlow</strong>
+    <nav>
+      <a href="#funktionen">Funktionen</a>
+      <a href="#architektur">Architektur</a>
+      <a href="#demo">Demo</a>
+      <a href="#screenshots">Screenshots</a>
+    </nav>
+  </div>
+</header>
+<main class="wrap">
+  <section class="hero">
+    <p class="eyebrow">Service Center &amp; Equipment Lifecycle Management</p>
+    <h1>ServiceFlow</h1>
+    <p class="lead">Eine Full-Stack-Plattform für Serviceanfragen, Reparaturaufträge, Ersatzteilreservierungen, 1C-Integration, Audit und operative Analytik.</p>
+    <p><span class="pill">C# / .NET 10</span> <span class="pill">React + TypeScript</span> <span class="pill">Python FastAPI</span> <span class="pill">PostgreSQL 18</span> <span class="pill">RabbitMQ</span> <span class="pill">1C:Enterprise 8.3</span></p>
+  </section>
+
+  <section id="funktionen">
+    <h2>Funktionen</h2>
+    <div class="grid">
+      <article><h3>Kunden &amp; Geräte</h3><p>Kundenprofile, Kontakte, Gerätekatalog und konkrete Anlagen mit Lebenszyklus und Historie.</p></article>
+      <article><h3>Serviceanfragen &amp; Aufträge</h3><p>Priorisierte Anfragen, Disposition, Diagnose, versionierte Kostenvoranschläge und Qualitätsprüfung.</p></article>
+      <article><h3>Ersatzteile &amp; 1C</h3><p>Reservierungen über den HTTP/JSON-Vertrag mit Idempotenz, Abgleich und Kompensation.</p></article>
+      <article><h3>Audit &amp; Datenschutz</h3><p>Append-only-Auditprotokoll, 24-Monats-Aufbewahrung, PII-Maskierung und Anonymisierung.</p></article>
+      <article><h3>Analytik</h3><p>MTTR, SLA-Quote, Technikerauslastung, Reparaturkosten, CSV-Export und Event-Projektionen.</p></article>
+      <article><h3>Rollen &amp; Filialen</h3><p>RBAC für sechs Rollen, Filialgrenzen, Kundenmitgliedschaften und PWA-Arbeitsbereich.</p></article>
+    </div>
+  </section>
+
+  <section id="architektur">
+    <h2>Architektur</h2>
+    <p>Modularer Monolith in C# mit getrenntem Python-Analytikdienst, React-Frontend, PostgreSQL, RabbitMQ, lokalem Dateispeicher für Anhänge und einem 1C-kompatiblen Mock für Tests und lokale Demonstrationen.</p>
+  </section>
+
+  <section id="demo">
+    <h2>Demo</h2>
+    <p>Lokaler Start mit Docker Compose:</p>
+    <pre>docker compose up -d postgres rabbitmq onec-mock
+docker compose --profile migrate run --build --rm migrate
+docker compose up -d --build</pre>
+    <p>Oberfläche: <code>http://localhost:8088</code> · API: <code>http://localhost:5080</code> · Analytik: <code>http://localhost:8081</code></p>
+    <p>Die Demo-Anmeldung verwendet den Benutzer <code>admin</code> und das in <code>ADMIN_PASSWORD</code> gesetzte Passwort.</p>
+  </section>
+
+  <section id="screenshots">
+    <h2>Screenshots</h2>
+    <div class="shots">
+      <figure><img src="assets/dashboard-live.jpeg" alt="ServiceFlow Dashboard" /><figcaption>Dashboard mit Kennzahlen</figcaption></figure>
+      <figure><img src="assets/work-orders-live.jpeg" alt="ServiceFlow Reparaturaufträge" /><figcaption>Reparaturaufträge und Status</figcaption></figure>
+      <figure><img src="assets/requests-live.jpeg" alt="ServiceFlow Serviceanfragen" /><figcaption>Serviceanfragen und Priorisierung</figcaption></figure>
+      <figure><img src="assets/customers-live.jpeg" alt="ServiceFlow Kunden" /><figcaption>Kundenverwaltung</figcaption></figure>
+      <figure><img src="assets/equipment-live.jpeg" alt="ServiceFlow Geräte" /><figcaption>Gerätebestand</figcaption></figure>
+      <figure><img src="assets/parts-live.jpeg" alt="ServiceFlow Ersatzteile" /><figcaption>Ersatzteile</figcaption></figure>
+      <figure><img src="assets/audit-live.jpeg" alt="ServiceFlow Audit" /><figcaption>Audit-Protokoll</figcaption></figure>
+    </div>
+  </section>
+</main>
+<footer><div class="wrap">ServiceFlow v1.0.0 · Portfolio-Projekt · 2026</div></footer>
+</body>
+</html>
